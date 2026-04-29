@@ -1,205 +1,403 @@
+# =============================================================================
+#  SmartCampusAI — Sistema Inteligente de Asignación de Salones (CSP)
+#  PASO 1: Carga y limpieza de datos
+#  PASO 2: Solver CSP con heurística MRV
+# =============================================================================
+
 import pandas as pd
+import random
 
-# =====================================================
-# 1. CARGA DE DATOS DE SALONES
-# =====================================================
-df = pd.read_excel("Salones.xlsx")
+# =============================================================================
+# SECCIÓN 1 — CARGA Y LIMPIEZA DE SALONES
+# =============================================================================
 
-# Limpiar nombres de columnas
-df.columns = df.columns.str.strip().str.lower()
+def cargar_salones(ruta: str) -> list[dict]:
+    """
+    Carga el archivo Excel de salones, limpia los datos y
+    devuelve una lista de diccionarios listos para el solver.
+    """
+    df = pd.read_excel(ruta)
+    df.columns = df.columns.str.strip().str.lower()
 
-# =====================================================
-# 2. LIMPIEZA Y PREPARACIÓN DE SALONES
-# =====================================================
+    df = df.rename(columns={
+        "código":             "id",
+        "bloque":             "bloque",
+        "capacidad":          "capacidad_raw",
+        "tipología":          "tipologia",
+        "tiene_videobeam":    "tiene_videobeam",
+        "tiene_computadores": "tiene_computadores",
+        "es_laboratorio":     "es_laboratorio",
+    })
 
-# Limpiar espacios raros
-df["capacidad"] = df["capacidad"].astype(str).str.replace("\xa0", " ")
+    df["capacidad"] = (
+        df["capacidad_raw"]
+        .astype(str)
+        .str.replace("\xa0", " ", regex=False)
+        .str.extract(r"(\d+)")[0]
+        .astype(int)
+    )
 
-# Extraer capacidad numérica
-df["capacidad_num"] = df["capacidad"].str.extract(r"(\d+)").astype(int)
+    def normalizar_bool(serie):
+        return (
+            serie.astype(str).str.strip().str.lower()
+            .map({"si": True, "sí": True, "no": False})
+        )
 
-# Convertir "si"/"no" a booleanos
-df["tiene_videobeam"] = df["tiene_videobeam"].astype(str).str.strip().str.lower().map({"si": True, "no": False})
-df["tiene_computadores"] = df["tiene_computadores"].astype(str).str.strip().str.lower().map({"si": True, "no": False})
-df["es_laboratorio"] = df["es_laboratorio"].astype(str).str.strip().str.lower().map({"si": True, "no": False})
+    df["tiene_videobeam"]    = normalizar_bool(df["tiene_videobeam"])
+    df["tiene_computadores"] = normalizar_bool(df["tiene_computadores"])
+    df["es_laboratorio"]     = normalizar_bool(df["es_laboratorio"])
 
-# Renombrar columnas
-df = df.rename(columns={
-    "código": "id",
-    "bloque": "bloque",
-    "tipología": "tipologia"
-})
+    nulos = df[["id", "capacidad", "tiene_videobeam",
+                "tiene_computadores", "es_laboratorio"]].isnull().sum()
+    if nulos.any():
+        print("⚠️  ADVERTENCIA — Salones con valores nulos:")
+        print(nulos[nulos > 0])
 
-# Convertir a lista
-classrooms = df.to_dict(orient="records")
+    df = df.drop(columns=["capacidad_raw"])
+    salones = df.to_dict(orient="records")
 
-print("Ejemplo de salón:")
-print(classrooms[0])
-
-
-# =====================================================
-# 3. CARGA DE DATOS DE CLASES
-# =====================================================
-df_classes = pd.read_excel("Clases.xlsx")
-
-# Limpiar nombres
-df_classes.columns = df_classes.columns.str.strip().str.lower()
-
-# =====================================================
-# 4. LIMPIEZA Y PREPARACIÓN DE CLASES
-# =====================================================
-
-# Convertir "sí"/"no" a booleanos
-df_classes["requiere_videobeam"] = (
-    df_classes["requiere_videobeam"]
-    .astype(str).str.strip().str.lower()
-    .map({"sí": True, "si": True, "no": False})
-)
-
-df_classes["requiere_computadores"] = (
-    df_classes["requiere_computadores"]
-    .astype(str).str.strip().str.lower()
-    .map({"sí": True, "si": True, "no": False})
-)
-
-df_classes["requiere_laboratorio"] = (
-    df_classes["requiere_laboratorio"]
-    .astype(str).str.strip().str.lower()
-    .map({"sí": True, "si": True, "no": False})
-)
-
-# Asegurar que estudiantes sea número
-df_classes["cantidad estudiantes"] = df_classes["cantidad estudiantes"].astype(int)
-
-# Renombrar columnas clave
-df_classes = df_classes.rename(columns={
-    "materia": "id",
-    "horario": "time",
-    "duración": "duration",
-    "cantidad estudiantes": "students"
-})
-
-# Convertir a lista
-classes = df_classes.to_dict(orient="records")
-
-print("\nEjemplo de clase:")
-print(classes[0])
+    print(f"✅ Salones cargados: {len(salones)}")
+    return salones
 
 
-# =====================================================
-# 5. FUNCIONES AUXILIARES (HORARIOS)
-# =====================================================
+# =============================================================================
+# SECCIÓN 2 — CARGA Y LIMPIEZA DE CLASES
+# =============================================================================
 
-# Extraer hora inicial (ej: "12:00–13:30" → 12)
-def get_start_hour(time_str):
-    hora = time_str.split("–")[0]
-    return int(hora.split(":")[0])
+def cargar_clases(ruta: str) -> list[dict]:
+    """
+    Carga el archivo Excel de clases, limpia los datos y
+    devuelve una lista de diccionarios listos para el solver.
+    """
+    df = pd.read_excel(ruta)
+    df.columns = df.columns.str.strip().str.lower()
+
+    df = df.rename(columns={
+        "programa":               "programa",
+        "materia":                "materia",
+        "grupo":                  "grupo",
+        "profesor":               "profesor",
+        "tipo":                   "tipo",
+        "horario":                "horario",
+        "duración":               "duracion",
+        "requiere_videobeam":     "requiere_videobeam",
+        "requiere_computadores":  "requiere_computadores",
+        "requiere_laboratorio":   "requiere_laboratorio",
+        "cantidad estudiantes":   "estudiantes",
+    })
+
+    def normalizar_bool(serie):
+        return (
+            serie.astype(str).str.strip().str.lower()
+            .map({"si": True, "sí": True, "no": False})
+        )
+
+    df["requiere_videobeam"]    = normalizar_bool(df["requiere_videobeam"])
+    df["requiere_computadores"] = normalizar_bool(df["requiere_computadores"])
+    df["requiere_laboratorio"]  = normalizar_bool(df["requiere_laboratorio"])
+
+    df["estudiantes"] = pd.to_numeric(df["estudiantes"], errors="coerce").astype("Int64")
+
+    df["horario"] = (
+        df["horario"].astype(str).str.strip()
+        .str.replace("-", "–", regex=False)
+    )
+
+    df["clave"] = df["materia"] + " | " + df["grupo"]
+
+    duplicados = df[df.duplicated(subset=["clave"], keep=False)]
+    if not duplicados.empty:
+        print(f"⚠️  ADVERTENCIA — {len(duplicados)} filas con clave duplicada (materia + grupo):")
+        print(duplicados[["clave", "profesor", "horario"]].to_string())
+
+    nulos = df[["materia", "grupo", "profesor", "tipo",
+                "horario", "estudiantes"]].isnull().sum()
+    if nulos.any():
+        print("⚠️  ADVERTENCIA — Clases con nulos en columnas críticas:")
+        print(nulos[nulos > 0])
+
+    clases = df.to_dict(orient="records")
+    print(f"✅ Clases cargadas:  {len(clases)}")
+    return clases
 
 
-# Validar disponibilidad del profesor
-def profesor_disponible(clase):
+# =============================================================================
+# SECCIÓN 3 — FUNCIONES AUXILIARES DE HORARIO
+# =============================================================================
 
-    hora = get_start_hour(clase["time"])
-    tipo = clase["tipo"].lower()
+def parsear_horario(horario_str: str) -> tuple[float, float]:
+    """
+    Convierte "7:00-10:00" en (7.0, 10.0) como horas decimales.
+    Soporta em dash (–) y guión normal (-).
+    """
+    horario_str = horario_str.strip()
+    sep = "–" if "–" in horario_str else "-"
+    partes = horario_str.split(sep)
 
-    # --- Profesores de planta ---
+    def a_decimal(t):
+        h, m = map(int, t.strip().split(":"))
+        return h + m / 60
+
+    return a_decimal(partes[0]), a_decimal(partes[1])
+
+
+def horarios_se_solapan(h1: str, h2: str) -> bool:
+    """
+    Devuelve True si dos franjas horarias se solapan en el tiempo.
+    Dos clases que terminan y empiezan en el mismo punto NO se solapan.
+    """
+    inicio1, fin1 = parsear_horario(h1)
+    inicio2, fin2 = parsear_horario(h2)
+    return inicio1 < fin2 and inicio2 < fin1
+
+
+# =============================================================================
+# SECCIÓN 4 — VALIDACIÓN DE DISPONIBILIDAD DEL PROFESOR
+# =============================================================================
+
+def profesor_disponible(clase: dict) -> bool:
+    """
+    Valida si el horario de la clase cae en la franja permitida
+    según el tipo de profesor.
+
+    Planta:      7:00-12:00  y  14:00-18:30
+    Catedrático: 6:00-9:00   |  12:00-14:00  |  18:00-22:00
+    """
+    inicio, _ = parsear_horario(clase["horario"])
+    tipo = clase["tipo"].strip().lower()
+
     if "planta" in tipo:
-        if (7 <= hora < 12) or (14 <= hora <= 18):
-            return True
-        return False
+        return (7 <= inicio < 12) or (14 <= inicio <= 18.5)
 
-    # --- Profesores catedráticos ---
     if "catedr" in tipo:
-        if (6 <= hora <= 9) or (12 <= hora < 14) or (18 <= hora <= 21):
-            return True
-        return False
+        return (6 <= inicio <= 9) or (12 <= inicio < 14) or (18 <= inicio <= 22)
 
-    return False
-
-
-# =====================================================
-# 6. FUNCIÓN DE VALIDACIÓN (CSP)
-# =====================================================
-def is_valid(clase, salon):
-
-    # --- Restricción profesor ---
-    if not profesor_disponible(clase):
-        return False
-
-    # --- Capacidad ---
-    if salon["capacidad_num"] < clase["students"]:
-        return False
-
-    # --- Videobeam ---
-    if clase["requiere_videobeam"] and not salon["tiene_videobeam"]:
-        return False
-
-    # --- Computadores ---
-    if clase["requiere_computadores"] and not salon["tiene_computadores"]:
-        return False
-
-    # --- Laboratorio ---
-    if clase["requiere_laboratorio"] and not salon["es_laboratorio"]:
-        return False
-
+    print(f"⚠️  Tipo de profesor desconocido: '{clase['tipo']}' en '{clase['materia']}'")
     return True
 
 
-# =====================================================
-# 7. PRUEBA
-# =====================================================
-clase = classes[0]
-salon = classrooms[0]
+# =============================================================================
+# SECCIÓN 5 — VALIDACIÓN DE RESTRICCIONES ESTÁTICAS
+# =============================================================================
 
-print("\n¿Asignación válida?")
-print(is_valid(clase, salon))
+def es_valida_asignacion(clase: dict, salon: dict) -> bool:
+    """
+    Verifica todas las restricciones estáticas entre una clase y un salón:
+        1. Disponibilidad del profesor (franja horaria)
+        2. Capacidad suficiente
+        3. Videobeam
+        4. Computadores
+        5. Laboratorio
+    """
+    if not profesor_disponible(clase):
+        return False
+    if salon["capacidad"] < clase["estudiantes"]:
+        return False
+    if clase["requiere_videobeam"] and not salon["tiene_videobeam"]:
+        return False
+    if clase["requiere_computadores"] and not salon["tiene_computadores"]:
+        return False
+    if clase["requiere_laboratorio"] and not salon["es_laboratorio"]:
+        return False
+    return True
 
-# =====================================================
-# 8. SOLVER CSP BÁSICO (CON CONTROL DE CONFLICTOS)
-# =====================================================
 
-salones_ocupados = {}     # (salon_id, hora)
-profesores_ocupados = {} # (profesor, hora)
+# =============================================================================
+# SECCIÓN 6 — HEURÍSTICA MRV
+# =============================================================================
 
-assignments = {}
+def calcular_valores_restantes(clase: dict, salones: list[dict]) -> int:
+    """
+    MRV — Minimum Remaining Values.
 
-for clase in classes:
-    asignado = False
+    Cuenta cuántos salones del total podrían recibir esta clase
+    considerando solo las restricciones estáticas.
+    Cuanto menor el número, más prioritaria es la clase.
+    """
+    return sum(1 for s in salones if es_valida_asignacion(clase, s))
 
-    hora = clase["time"]
-    profesor = clase["profesor"]
 
-    for salon in classrooms:
+def ordenar_clases_por_mrv(clases: list[dict], salones: list[dict]) -> list[dict]:
+    """
+    Ordena las clases de MÁS restrictiva a MENOS restrictiva usando MRV.
 
-        # 1. Validaciones básicas (capacidad, equipos, profesor horario)
-        if not is_valid(clase, salon):
+    Criterio principal:  pocas opciones de salón → va primero
+    Criterio secundario: más estudiantes → va primero (desempate)
+    Criterio terciario:  requiere laboratorio → va primero (desempate)
+    """
+    def prioridad(clase):
+        mrv     = calcular_valores_restantes(clase, salones)
+        alumnos = int(clase["estudiantes"])
+        es_lab  = 1 if clase["requiere_laboratorio"] else 0
+        return (mrv, -alumnos, -es_lab)
+
+    return sorted(clases, key=prioridad)
+
+
+# =============================================================================
+# SECCIÓN 7 — SOLVER CSP CON MRV
+# =============================================================================
+
+def resolver_csp(clases: list[dict], salones: list[dict]) -> dict:
+    """
+    Solver CSP con heurística MRV.
+
+    Estrategia:
+        1. Ordenar clases por MRV (más restrictivas primero)
+        2. Para cada clase, buscar el salón válido con MENOR desperdicio
+           de capacidad (minimizar sillas vacías)
+        3. Controlar conflictos de horario con detección de solapamiento real
+        4. Si ningún salón es válido → marcar como "No asignado"
+
+    Retorna un dict con:
+        "asignadas"    → lista de clases con salón asignado
+        "no_asignadas" → lista de clases sin salón disponible
+    """
+
+    # ── 7.1 Ordenar clases por MRV ───────────────────────────────────────────
+    print("\n⏳ Ordenando clases por heurística MRV...")
+    clases_ordenadas = ordenar_clases_por_mrv(clases, salones)
+    print("✅ Orden MRV calculado")
+
+    # ── 7.2 Estado del solver ────────────────────────────────────────────────
+    # { salon_id: [horario1, horario2, ...] }
+    ocupacion_salones: dict[str, list[str]] = {s["id"]: [] for s in salones}
+    # { profesor: [horario1, horario2, ...] }
+    ocupacion_profesores: dict[str, list[str]] = {}
+
+    asignadas    = []
+    no_asignadas = []
+
+    # ── 7.3 Iterar sobre cada clase en orden MRV ─────────────────────────────
+    for clase in clases_ordenadas:
+
+        horario_clase = clase["horario"]
+        profesor      = clase["profesor"]
+
+        # Paso A: filtrar por restricciones estáticas
+        candidatos = [s for s in salones if es_valida_asignacion(clase, s)]
+
+        # Paso B: filtrar salones con solapamiento horario real
+        candidatos = [
+            s for s in candidatos
+            if not any(
+                horarios_se_solapan(horario_clase, h)
+                for h in ocupacion_salones[s["id"]]
+            )
+        ]
+
+        # Paso C: filtrar si el profesor ya tiene otra clase solapada
+        if profesor in ocupacion_profesores:
+            candidatos = [
+                s for s in candidatos
+                if not any(
+                    horarios_se_solapan(horario_clase, h)
+                    for h in ocupacion_profesores[profesor]
+                )
+            ]
+
+        # Sin candidatos → no asignado
+        if not candidatos:
+            no_asignadas.append({
+                **clase,
+                "salon_asignado":  "No asignado",
+                "capacidad_salon": None,
+                "desperdicio":     None,
+                "bloque_salon":    None,
+            })
             continue
 
-        # 2. Validar que el salón no esté ocupado en ese horario
-        if (salon["id"], hora) in salones_ocupados:
-            continue
+        # Paso D: elegir el candidato con menor desperdicio de capacidad
+        mejor_salon = min(
+            candidatos,
+            key=lambda s: s["capacidad"] - int(clase["estudiantes"])
+        )
 
-        # 3. Validar que el profesor no tenga otra clase en ese horario
-        if (profesor, hora) in profesores_ocupados:
-            continue
+        # Paso E: registrar la asignación en el estado del solver
+        ocupacion_salones[mejor_salon["id"]].append(horario_clase)
 
-        # ✅ ASIGNAR
-        assignments[(clase["id"], clase["grupo"])] = salon["id"]
+        if profesor not in ocupacion_profesores:
+            ocupacion_profesores[profesor] = []
+        ocupacion_profesores[profesor].append(horario_clase)
 
-        salones_ocupados[(salon["id"], hora)] = True
-        profesores_ocupados[(profesor, hora)] = True
+        desperdicio = mejor_salon["capacidad"] - int(clase["estudiantes"])
 
-        asignado = True
-        break
+        asignadas.append({
+            **clase,
+            "salon_asignado":  mejor_salon["id"],
+            "bloque_salon":    mejor_salon["bloque"],
+            "capacidad_salon": mejor_salon["capacidad"],
+            "desperdicio":     desperdicio,
+        })
 
-    if not asignado:
-        assignments[(clase["id"], clase["grupo"])] = "No asignado"
+    return {"asignadas": asignadas, "no_asignadas": no_asignadas}
 
 
-# =====================================================
-# 9. RESULTADOS
-# =====================================================
-print("\nAsignaciones finales:\n")
+# =============================================================================
+# SECCIÓN 8 — REPORTE DE RESULTADOS
+# =============================================================================
 
-for k, v in assignments.items():
-    print(f"{k} → {v}")
+def mostrar_resultados(resultado: dict) -> None:
+    """
+    Imprime un resumen claro de las asignaciones realizadas por el solver.
+    """
+    asignadas    = resultado["asignadas"]
+    no_asignadas = resultado["no_asignadas"]
+    total        = len(asignadas) + len(no_asignadas)
+    pct_exito    = len(asignadas) / total * 100 if total > 0 else 0
+
+    print("\n" + "=" * 60)
+    print("  RESULTADOS DEL SOLVER CSP")
+    print("=" * 60)
+    print(f"  Total de clases:        {total}")
+    print(f"  Asignadas:           {len(asignadas)}  ({pct_exito:.1f}%)")
+    print(f"  No asignadas:        {len(no_asignadas)}  ({100 - pct_exito:.1f}%)")
+
+    if asignadas:
+        desperdicios = [a["desperdicio"] for a in asignadas]
+        print(f"\n  Desperdicio promedio:   {sum(desperdicios)/len(desperdicios):.1f} sillas vacías")
+        print(f"  Desperdicio mínimo:     {min(desperdicios)} sillas vacías")
+        print(f"  Desperdicio máximo:     {max(desperdicios)} sillas vacías")
+
+    print("\n── Muestra de asignaciones (primeras 5) ────────────────────")
+    for a in asignadas[:5]:
+        print(f"  {a['materia'][:30]:30s} {a['grupo']:7s} "
+              f"-> Salon {a['salon_asignado']:6s} "
+              f"| {a['horario']:15s} "
+              f"| Desperdicio: {a['desperdicio']} sillas")
+
+    if no_asignadas:
+        print(f"\n── Clases sin salon disponible ({len(no_asignadas)}) ──────────────")
+        for n in no_asignadas:
+            reqs = []
+            if n["requiere_laboratorio"]:  reqs.append("Lab")
+            if n["requiere_computadores"]: reqs.append("PC")
+            if n["requiere_videobeam"]:    reqs.append("VB")
+            req_str = ", ".join(reqs) if reqs else "ninguna"
+            print(f"  X  {n['materia'][:30]:30s} {n['grupo']:7s} "
+                  f"| {n['horario']:15s} "
+                  f"| {n['estudiantes']} est. "
+                  f"| Reqs: {req_str}")
+
+    print("=" * 60)
+
+
+# =============================================================================
+# SECCIÓN 9 — PROGRAMA PRINCIPAL
+# =============================================================================
+
+if __name__ == "__main__":
+
+    print("=" * 60)
+    print("  SmartCampusAI — Paso 1 + 2: Datos y Solver MRV")
+    print("=" * 60)
+
+    salones = cargar_salones("Salones.xlsx")
+    clases  = cargar_clases("Clases.xlsx")
+
+    resultado = resolver_csp(clases, salones)
+
+    mostrar_resultados(resultado)
+
+    print("\n✅ Paso 2 completado — solver MRV ejecutado correctamente")
+    print("   Siguiente: Paso 3 — Exportar resultados a Excel")
